@@ -84,6 +84,8 @@ button{font:inherit;color:inherit;cursor:pointer}
 #mp .row{display:flex;gap:8px;margin-top:8px}
 #mp input{flex:1;min-height:46px;border-radius:10px;border:1px solid rgba(255,255,255,.4);background:rgba(0,0,0,.25);color:#fff;font:inherit;font-size:16px;padding:0 12px}
 #mp button{flex:1;min-height:46px;border-radius:10px;border:0;background:#fff;color:var(--deep);font-weight:700}
+#mp .cdot{flex:none;width:34px;height:34px;min-height:34px;border-radius:50%;border:3px solid transparent;padding:0}
+#mp .cdot.sel{border-color:#fff;box-shadow:0 0 0 2px rgba(0,0,0,.35)}
 #mpState{margin-top:8px;font-size:14px;opacity:.9}
 #friends{display:none;margin-top:6px;font-size:13px;max-width:200px}
 #how{margin-top:14px;font-size:13px;opacity:.85;line-height:1.7}
@@ -100,6 +102,7 @@ button{font:inherit;color:inherit;cursor:pointer}
     <div id="mp" style="margin:0 0 12px">
       <b>친구랑 같이 타기</b>
       <div class="row"><input id="nick" placeholder="닉네임" maxlength="8"><input id="code" placeholder="방 코드 4자리" maxlength="4" inputmode="numeric"></div>
+      <div class="row" id="colors" style="gap:10px;align-items:center"></div>
       <div class="row"><button id="mkRoom">방 만들기</button><button id="joinRoom">참가</button></div>
       <div id="mpState">혼자 타는 중</div>
     </div>
@@ -558,6 +561,7 @@ let tt=0;function toast(t){const el=$('toast');el.textContent=t;el.style.opacity
 
 // 위치 잡기: dirA = 내려갈 방향
 function placeAt(x,z,dirA){
+  if(typeof net!='undefined'&&net){const o=(Math.random()-.5)*14;x+=Math.cos(dirA)*o;z-=Math.sin(dirA)*o} // 같이 탈 땐 출발 자리를 옆으로 조금씩 띄움
   S.x=x;S.z=z;S.vx=S.vz=0;S.phi=dirA-Math.PI/2;S.mode='slip';S.side=-1;S.dir=0;S.edge=0;
   camA=dirA;snapCam=true;clearTrail();label();
 }
@@ -666,6 +670,8 @@ function drawMini(){
    그 밖(GitHub Pages 등): PeerJS — 방 만든 사람이 중계 */
 const COLS=['#2f7fd8','#2bb673','#f2b705','#9b59d0','#ff7aa8','#00b8c4','#ff8c1a','#7a8b99'];
 const remotes=new Map();let net=null,netMode='',myColor=COLS[(Math.random()*COLS.length)|0];
+try{const c=localStorage.getItem('snow_color');if(COLS.includes(c))myColor=c}catch(_){}
+function applyMyColor(){jacket.color.set(myColor);document.querySelectorAll('.cdot').forEach(b=>b.classList.toggle('sel',b.dataset.c==myColor))}
 const inClaude=!!(window.claude&&window.claude.use);
 let nick='';try{nick=localStorage.getItem('snow_nick')||''}catch(_){}
 function nameTag(t,c){
@@ -687,18 +693,22 @@ function onRemote(id,d){
   if(!r||r.kind!=kind||r.col!=col||r.nm!=nm){
     if(r)scene.remove(r.obj);
     const obj=makeRemoteModel(kind,col);obj.add(nameTag(nm,col));scene.add(obj);
-    r={obj,kind,col,nm,x:d.x,z:d.z,phi:+d.p||0,edge:0};remotes.set(id,r);
+    r={obj,kind,col,nm,x:d.x,z:d.z,phi:+d.p||0,edge:0};remotes.set(id,r);updateMpState();
   }
-  r.d=d;r.last=performance.now();updateMpState();
+  const now=performance.now(),smp={x:d.x,z:d.z,p:+d.p||0,e:+d.e||0,t:now};
+  if(!r.cur||Math.hypot(d.x-r.cur.x,d.z-r.cur.z)>60){r.prev=smp;r.cur=smp;r.x=d.x;r.z=d.z;r.phi=smp.p}else if(now-r.cur.t>15){r.prev=r.cur;r.cur=smp}
+  r.d=d;r.last=now;
 }
 function removeRemote(id){const r=remotes.get(id);if(r){scene.remove(r.obj);remotes.delete(id);updateMpState()}}
 const _N=new THREE.Vector3(),_F=new THREE.Vector3(),_X=new THREE.Vector3(),_RM=new THREE.Matrix4(),_Q=new THREE.Quaternion();
 function updateRemotes(dt){
   const now=performance.now();
   for(const [id,r] of remotes){
-    if(now-r.last>6000){removeRemote(id);continue}
-    const d=r.d,k=Math.min(1,8*dt);
-    r.x+=(d.x-r.x)*k;r.z+=(d.z-r.z)*k;r.phi+=angd(r.phi,+d.p||0)*k;r.edge+=((+d.e||0)-r.edge)*k;
+    if(now-r.last>10000){removeRemote(id);continue}
+    // 받은 위치 두 개 사이를 0.1초 늦게 따라가며 이어 그림 (끊기거나 튀지 않게)
+    const a=r.prev,b=r.cur,span=Math.max(50,b.t-a.t),u=Math.min(1.3,Math.max(0,(now-110-a.t)/span)),k=Math.min(1,14*dt);
+    const tx=a.x+(b.x-a.x)*u,tz=a.z+(b.z-a.z)*u,tp=a.p+angd(a.p,b.p)*Math.min(1,u);
+    r.x+=(tx-r.x)*k;r.z+=(tz-r.z)*k;r.phi+=angd(r.phi,tp)*k;r.edge+=(b.e-r.edge)*Math.min(1,8*dt);
     const [gx,gz]=grad(r.x,r.z);_N.set(-gx,1,-gz).normalize();_F.set(Math.sin(r.phi),0,Math.cos(r.phi));_F.addScaledVector(_N,-_F.dot(_N)).normalize();_X.crossVectors(_N,_F);
     _RM.makeBasis(_X,_N,_F);_Q.setFromRotationMatrix(_RM);r.obj.quaternion.slerp(_Q,k);r.obj.position.set(r.x,H(r.x,r.z)-.02,r.z);
     const {tilt,pose}=r.obj.userData;tilt.rotation.z=-r.edge*.55;pose.rotation.z=-r.edge*.6;
@@ -746,8 +756,12 @@ async function netPeer(code,host){
     }
   });
 }
+let connecting=false;
 async function connect(host){
-  nick=($('nick').value||'').trim().slice(0,8);try{localStorage.setItem('snow_nick',nick)}catch(_){}
+  if(connecting)return;connecting=true;try{await connect2(host)}finally{connecting=false}
+}
+async function connect2(host){
+  nick=($('nick').value||'').trim().slice(0,8);if(!nick){nick='라이더'+((Math.random()*90+10)|0);$('nick').value=nick}try{localStorage.setItem('snow_nick',nick)}catch(_){}
   let code=($('code').value||'').replace(/\D/g,'').slice(0,4);
   if(host&&!code){code=String(1000+((Math.random()*9000)|0));$('code').value=code}
   if(!inClaude&&!code){$('mpState').textContent='방 코드 4자리를 넣어줘';return}
@@ -761,6 +775,9 @@ async function connect(host){
   net=n;updateMpState();
 }
 $('nick').value=nick;
+$('colors').innerHTML=COLS.map(c=>`<button class="cdot" data-c="${c}" style="background:${c}" aria-label="재킷 색"></button>`).join('');
+document.querySelectorAll('.cdot').forEach(b=>b.addEventListener('click',()=>{myColor=b.dataset.c;try{localStorage.setItem('snow_color',myColor)}catch(_){}applyMyColor()}));
+applyMyColor();
 $('mkRoom').addEventListener('click',()=>connect(true));
 $('joinRoom').addEventListener('click',()=>connect(false));
 if(inClaude){$('mkRoom').textContent='방 들어가기';$('joinRoom').style.display='none';$('code').placeholder='방 코드 (비우면 모두 같은 방)'}
